@@ -50,6 +50,11 @@ jobs:
           make -C tests/ps4-network-probe
           file tests/ps4-network-probe/ps4_netflag_probe.elf
           readelf -h tests/ps4-network-probe/ps4_netflag_probe.elf
+          entry="$(readelf -h tests/ps4-network-probe/ps4_netflag_probe.elf | awk '/Entry point address:/ {print $4}')"
+          test -n "$entry" && test "$entry" != "0x0" || {
+            echo "Probe ELF must have a non-zero entry point."
+            exit 1
+          }
           if readelf -d tests/ps4-network-probe/ps4_netflag_probe.elf | grep -q NEEDED; then
             echo "Probe ELF unexpectedly has external shared-library dependencies."
             exit 1
