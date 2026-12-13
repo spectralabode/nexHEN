@@ -1,0 +1,74 @@
+name: PS4 network flag probe
+
+on:
+  push:
+    branches:
+      - feature/ps4-options-network-toggle
+    paths:
+      - "tests/ps4-network-probe/**"
+      - "tools/ps4_netflag_probe.py"
+      - ".github/workflows/ps4-netflag-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout nexHEN
+        uses: actions/checkout@v5
+
+      - name: Checkout PS4 Payload SDK
+        uses: actions/checkout@v5
+        with:
+          repository: ps4-payload-dev/sdk
+          path: .sdk
+
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake wget xz-utils python3 zip
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo apt-get install -y llvm-23 llvm-23-dev lld-23
+
+      - name: Install PS4 SDK
+        working-directory: .sdk
+        run: |
+          set -euo pipefail
+          export DESTDIR="${{ runner.tool_cache }}/ps-payload-sdk/ps4"
+          make ps4 install NO_SETENV=1
+          echo "PS4_PAYLOAD_SDK=$DESTDIR" >> "$GITHUB_ENV"
+
+      - name: Build standalone probe ELF
+        run: |
+          set -euo pipefail
+          make -C tests/ps4-network-probe
+          file tests/ps4-network-probe/ps4_netflag_probe.elf
+          readelf -h tests/ps4-network-probe/ps4_netflag_probe.elf
+          if readelf -d tests/ps4-network-probe/ps4_netflag_probe.elf | grep -q NEEDED; then
+            echo "Probe ELF unexpectedly has external shared-library dependencies."
+            exit 1
+          fi
+          python3 -m py_compile tools/ps4_netflag_probe.py
+
+      - name: Assemble download package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ps4-network-probe
+          cp tools/ps4_netflag_probe.py dist/ps4-network-probe/
+          cp tests/ps4-network-probe/ps4_netflag_probe.elf dist/ps4-network-probe/
+          cp tests/ps4-network-probe/README.md dist/ps4-network-probe/
+          (cd dist && zip -qr ps4-network-probe.zip ps4-network-probe)
+
+      - name: Upload test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps4-network-probe
+          path: dist/ps4-network-probe.zip
+          if-no-files-found: error
+          retention-days: 14
