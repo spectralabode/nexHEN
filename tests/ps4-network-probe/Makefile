@@ -8,7 +8,7 @@ include $(PS4_PAYLOAD_SDK)/toolchain/orbis.mk
 TARGET := ps4_netflag_probe.elf
 SOURCE := netflag_probe.c
 
-CFLAGS := -O2 -Wall -Wextra -Werror -fPIC -fno-stack-protector \
+CFLAGS := -O2 -Wall -Wextra -Werror -Wno-unused-command-line-argument -fPIC -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-unwind-tables \
           -fvisibility=hidden -fno-builtin
 # Let the SDK linker emit a PIE/ET_DYN image with a real entry point.
