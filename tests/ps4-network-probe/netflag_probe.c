@@ -1,14 +1,14 @@
 /*
  * Experimental PS4 9.00 registry/net-flag probe.
  *
- * This runs inside SceShellUI via ps4debug-NG RPC. It is deliberately
- * self-contained: no imports, no libc, and no dependency on the host socket
- * after the RPC call has entered this function.
+ * This runs inside SceShellUI via ps4debug-NG RPC. It is self-contained:
+ * no imports, no libc, and no dependency on the host socket after this
+ * function starts.
  *
- * The candidate key is documented as NET_COMMON_net_flag, but its precise
- * relationship to Settings > Network > Connect to the Internet is not yet
- * established. The function only writes 0/1, observes the value, and restores
- * the value it read before making any change.
+ * 0x14190600 is documented as NET_COMMON_net_flag, but its exact relationship
+ * to Settings > Network > Connect to the Internet is not established yet.
+ * Safety policy: only test an ON-looking value (1 -> 0 -> 1). If the current
+ * value is 0, do not write 1 or risk unexpectedly enabling Internet access.
  */
 
 #include <stdint.h>
@@ -48,10 +48,7 @@ static int regmgr_call(uint32_t operation, uint32_t key, int32_t *api_result,
   register long r10 asm("r10") = (long)value;
   register long r8 asm("r8") = sizeof(uint32_t);
 
-  /*
-   * PS4 syscall 532: sys_regmgr_call(op, id, result, value, len).
-   * The API result and syscall result are separate return channels.
-   */
+  /* PS4 syscall 532: sys_regmgr_call(op, id, result, value, len). */
   asm volatile("syscall"
                : "=a"(result), "=@ccc"(error), "+r"(r10), "+r"(r8)
                : "a"((long)REGMGR_SYSCALL), "D"((long)operation),
@@ -85,26 +82,18 @@ static int read_int(uint32_t key, int32_t *sys_result, int32_t *api_result,
                     int32_t *value) {
   *api_result = SENTINEL;
   *value = SENTINEL;
-  *sys_result =
-      regmgr_call(2, key, api_result, (uint32_t *)(void *)value);
+  *sys_result = regmgr_call(2, key, api_result, (uint32_t *)(void *)value);
   return (*sys_result == 0 && *api_result == 0);
 }
 
-static int write_int(uint32_t key, int32_t value, int32_t *sys_result,
-                     int32_t *api_result) {
+static void write_int(uint32_t key, int32_t value, int32_t *sys_result,
+                      int32_t *api_result) {
   uint32_t input = (uint32_t)value;
   *api_result = SENTINEL;
   *sys_result =
       regmgr_call(1, key, api_result, (uint32_t *)(void *)&input);
-  return (*sys_result == 0 && *api_result == 0);
 }
 
-/*
- * Entry point called through ps4debug-NG CMD_PROC_CALL.
- * Arguments: key, hold duration in milliseconds, pointer to report, reserved.
- * Return: 0 if the original registry value was restored and verified;
- *         nonzero otherwise.
- */
 __attribute__((visibility("default"), used, noinline))
 uint64_t netflag_probe(uint64_t key_arg, uint64_t duration_arg,
                        uint64_t report_arg, uint64_t reserved) {
@@ -120,7 +109,7 @@ uint64_t netflag_probe(uint64_t key_arg, uint64_t duration_arg,
   report->get_sys = SENTINEL;
   report->get_api = SENTINEL;
   report->original_value = SENTINEL;
-  report->target_value = SENTINEL;
+  report->target_value = -1;
   report->set_sys = SENTINEL;
   report->set_api = SENTINEL;
   report->readback_sys = SENTINEL;
@@ -137,13 +126,18 @@ uint64_t netflag_probe(uint64_t key_arg, uint64_t duration_arg,
 
   const uint32_t key = NET_FLAG_KEY;
   int32_t original = SENTINEL;
+  int32_t get_sys = SENTINEL;
+  int32_t get_api = SENTINEL;
 
-  if (!read_int(key, (int32_t *)&report->get_sys,
-                (int32_t *)&report->get_api, &original)) {
+  if (!read_int(key, &get_sys, &get_api, &original)) {
+    report->get_sys = get_sys;
+    report->get_api = get_api;
     report->done = REPORT_DONE;
     return 1;
   }
 
+  report->get_sys = get_sys;
+  report->get_api = get_api;
   report->original_value = original;
 
   /* Never guess at a bitfield encoding or mutate unexpected data. */
@@ -152,20 +146,36 @@ uint64_t netflag_probe(uint64_t key_arg, uint64_t duration_arg,
     return 2;
   }
 
-  const int32_t target = original ? 0 : 1;
+  /*
+   * Do not turn the network on during this test. If the candidate flag is
+   * already 0, finish without changing anything.
+   */
+  if (original == 0) {
+    report->done = REPORT_DONE;
+    return 3;
+  }
+
+  const int32_t target = 0;
   report->target_value = target;
 
   /*
-   * From this point onward, every path attempts to restore 'original'.
-   * The restoration work runs in this PS4-side function, not in Python.
+   * From this point onward, every path attempts to restore original == 1.
+   * The write, delay, and restoration happen on the PS4, not in Python.
    */
-  write_int(key, target, (int32_t *)&report->set_sys,
-            (int32_t *)&report->set_api);
+  int32_t set_sys = SENTINEL;
+  int32_t set_api = SENTINEL;
+  write_int(key, target, &set_sys, &set_api);
+  report->set_sys = set_sys;
+  report->set_api = set_api;
 
   int32_t observed = SENTINEL;
+  int32_t readback_sys = SENTINEL;
+  int32_t readback_api = SENTINEL;
   const int readback_ok =
-      read_int(key, (int32_t *)&report->readback_sys,
-               (int32_t *)&report->readback_api, &observed);
+      read_int(key, &readback_sys, &readback_api, &observed);
+
+  report->readback_sys = readback_sys;
+  report->readback_api = readback_api;
   report->observed_value = observed;
 
   if (readback_ok && observed == target) {
@@ -179,25 +189,29 @@ uint64_t netflag_probe(uint64_t key_arg, uint64_t duration_arg,
 
   int restored = 0;
   for (int attempt = 1; attempt <= 5; ++attempt) {
-    int32_t current = original;
+    int32_t restore_sys = SENTINEL;
+    int32_t restore_api = SENTINEL;
     report->restore_attempts = attempt;
-    write_int(key, original, (int32_t *)&report->restore_set_sys,
-              (int32_t *)&report->restore_set_api);
+    write_int(key, original, &restore_sys, &restore_api);
+    report->restore_set_sys = restore_sys;
+    report->restore_set_api = restore_api;
 
     int32_t read_value = SENTINEL;
-    const int read_ok =
-        read_int(key, (int32_t *)&report->final_read_sys,
-                 (int32_t *)&report->final_read_api, &read_value);
+    int32_t final_read_sys = SENTINEL;
+    int32_t final_read_api = SENTINEL;
+    const int final_read_ok =
+        read_int(key, &final_read_sys, &final_read_api, &read_value);
+
+    report->final_read_sys = final_read_sys;
+    report->final_read_api = final_read_api;
     report->final_value = read_value;
 
-    if (read_ok && read_value == original) {
+    if (final_read_ok && read_value == original) {
       restored = 1;
       break;
     }
 
-    /* Recovery retries are also local to the PS4. */
     sleep_milliseconds(100);
-    (void)current;
   }
 
   report->done = REPORT_DONE;
