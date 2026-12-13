@@ -72,7 +72,7 @@ def find_shellui(sock: socket.socket) -> int:
     fallback = None
     for offset in range(0, len(data), 36):
         name, pid = struct.unpack_from("<32si", data, offset)
-        name = name.split(b"\\0", 1)[0].decode("ascii", "replace")
+        name = name.split(b"\0", 1)[0].decode("ascii", "replace")
         if name == "SceShellUI":
             return pid
         if name == "SceShellCore":
@@ -189,7 +189,7 @@ def main() -> int:
         return 2
 
     elf = args.elf.read_bytes()
-    if len(elf) < 64 or elf[:4] != b"\\x7fELF":
+    if len(elf) < 64 or elf[:4] != b"\x7fELF":
         print("ERROR: helper is not a valid ELF file", file=sys.stderr)
         return 2
     if elf[4] != 2 or elf[5] != 1:
@@ -229,7 +229,7 @@ def main() -> int:
                 sock, pid, rpcstub, entry, args.duration_ms, report_address
             )
             print(f"RPC returned: {rpc_return}")
-        except (OSError, TimeoutError, ConnectionError) as exc:
+        except (OSError, TimeoutError, ConnectionError, DebuggerError) as exc:
             # Never call it a second time: the first call may still be running.
             print(f"Debugger reply was interrupted ({exc}).")
             print("Waiting for the PS4-side routine to finish its restoration.")
@@ -311,7 +311,7 @@ def main() -> int:
         )
 
         if final_read_sys == 0 and final_read_api == 0 and final_value == original:
-            print("\\nRESTORE VERIFIED: the original registry value is back.")
+            print("\nRESTORE VERIFIED: the original registry value is back.")
             print(
                 "This verifies the registry round-trip only; it does not alone "
                 "prove that the PS4 UI checkbox or the network service changed."
@@ -319,7 +319,7 @@ def main() -> int:
             return 0
 
         print(
-            "\\nWARNING: the original registry value was not verified after "
+            "\nWARNING: the original registry value was not verified after "
             "restoration. Check Settings > Network > Connect to the Internet "
             "directly before relying on the console's connection."
         )
