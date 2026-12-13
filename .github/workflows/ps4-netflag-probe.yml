@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           export DESTDIR="${{ runner.tool_cache }}/ps-payload-sdk/ps4"
-          make ps4 install NO_SETENV=1
+          make clean install DESTDIR="$DESTDIR" LLVM_CONFIG=llvm-config-23
           echo "PS4_PAYLOAD_SDK=$DESTDIR" >> "$GITHUB_ENV"
 
       - name: Build standalone probe ELF
