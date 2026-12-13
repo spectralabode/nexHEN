@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Self-restoring PS4 NET_COMMON_net_flag probe for ps4debug-NG 1.3.
 
-This does NOT claim that the candidate registry key is definitely the UI's
-"Connect to the Internet" switch. The target-side helper changes it briefly,
-then restores the exact original value before returning.
+The target-side helper only tests 1 -> 0 -> 1. It will never enable the
+candidate network flag when its initial value is 0.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ CMD_PROC_ELF_RPC = 0xBDAA0010
 CMD_PROC_ALLOC = 0xBDAA000B
 
 NET_FLAG_KEY = 0x14190600
+REPORT_MAGIC = 0x4E465052
 REPORT_DONE = 0x444F4E45
 REPORT_SIZE = struct.calcsize("<I16iI")
 DEFAULT_IP = "192.168.50.211"
@@ -72,7 +72,7 @@ def find_shellui(sock: socket.socket) -> int:
     fallback = None
     for offset in range(0, len(data), 36):
         name, pid = struct.unpack_from("<32si", data, offset)
-        name = name.split(b"\0", 1)[0].decode("ascii", "replace")
+        name = name.split(b"\\0", 1)[0].decode("ascii", "replace")
         if name == "SceShellUI":
             return pid
         if name == "SceShellCore":
@@ -157,14 +157,14 @@ def reconnect_until_ready(ip: str, port: int, seconds: float = 45.0) -> socket.s
     raise TimeoutError(
         f"Could not reconnect to PS4 debugger at {ip}:{port} within {seconds:.0f}s. "
         "The PS4-side helper should have attempted restoration before returning. "
-        "Check the console's Network setting directly if connectivity has not "
-        "returned. Last connection error: " + str(last_error)
+        "Check Settings > Network > Connect to the Internet directly if the "
+        "connection has not returned. Last connection error: " + str(last_error)
     )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Temporarily flip and restore PS4 registry key 0x14190600."
+        description="Temporarily write candidate PS4 net_flag 1 -> 0 -> 1."
     )
     parser.add_argument("--ip", default=DEFAULT_IP, help="PS4 IP (default: %(default)s)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -172,7 +172,7 @@ def main() -> int:
         "--duration-ms",
         type=int,
         default=2500,
-        help="How long the opposite value is held (250..5000 ms; default: %(default)s)",
+        help="How long to hold the temporary 0 value (250..5000 ms; default: %(default)s)",
     )
     parser.add_argument(
         "--elf",
@@ -189,7 +189,7 @@ def main() -> int:
         return 2
 
     elf = args.elf.read_bytes()
-    if len(elf) < 64 or elf[:4] != b"\x7fELF":
+    if len(elf) < 64 or elf[:4] != b"\\x7fELF":
         print("ERROR: helper is not a valid ELF file", file=sys.stderr)
         return 2
     if elf[4] != 2 or elf[5] != 1:
@@ -199,12 +199,12 @@ def main() -> int:
     print("PS4 9.00 NET_COMMON_net_flag self-restoring probe")
     print(f"Debugger: {args.ip}:{args.port}")
     print(f"Candidate registry key: 0x{NET_FLAG_KEY:08X}")
-    print(f"Temporary change duration: {args.duration_ms} ms")
+    print(f"Temporary 1 -> 0 duration: {args.duration_ms} ms")
     print()
-    print("IMPORTANT: the key is documented as NET_COMMON_net_flag, but it has")
-    print("not yet been proven to be the exact Settings > Network master switch.")
-    print("The helper runs the write, delay, and restoration on the PS4 itself.")
-    print("The host connection is not used for the restoration.")
+    print("This key is documented as NET_COMMON_net_flag, but has not yet been")
+    print("proven to be the exact Settings > Network master Internet switch.")
+    print("The helper only tests 1 -> 0 -> 1; it will not turn 0 into 1.")
+    print("The PS4 performs the temporary write and all restoration attempts.")
     print()
     if input('Type TEST to run the temporary change and restore: ').strip() != "TEST":
         print("Cancelled; no PS4 changes were made.")
@@ -223,16 +223,16 @@ def main() -> int:
         report_address = allocate(sock, pid, 0x1000)
 
         print("Helper loaded into SceShellUI.")
-        print("The PS4-side routine now owns the change and restoration.")
+        print("The PS4-side routine now owns the write and restoration.")
         try:
             rpc_return = call_helper(
                 sock, pid, rpcstub, entry, args.duration_ms, report_address
             )
             print(f"RPC returned: {rpc_return}")
         except (OSError, TimeoutError, ConnectionError) as exc:
-            # Do not call the helper a second time: it may already be executing.
+            # Never call it a second time: the first call may still be running.
             print(f"Debugger reply was interrupted ({exc}).")
-            print("Waiting for the PS4-side routine to finish and restore the value.")
+            print("Waiting for the PS4-side routine to finish its restoration.")
 
         try:
             sock.close()
@@ -245,7 +245,7 @@ def main() -> int:
         while time.monotonic() < deadline:
             try:
                 report = read_report(sock, pid, report_address)
-                if report[17] == REPORT_DONE:
+                if report[0] == REPORT_MAGIC and report[17] == REPORT_DONE:
                     break
             except (OSError, DebuggerError, struct.error):
                 try:
@@ -255,7 +255,11 @@ def main() -> int:
                 sock = reconnect_until_ready(args.ip, args.port, seconds=10.0)
             time.sleep(0.5)
 
-        if report is None or report[17] != REPORT_DONE:
+        if (
+            report is None
+            or report[0] != REPORT_MAGIC
+            or report[17] != REPORT_DONE
+        ):
             raise TimeoutError("PS4-side helper did not publish a completed report")
 
         (
@@ -286,6 +290,14 @@ def main() -> int:
             print(f"  Original value: {original}")
         else:
             print("  Original value: unavailable (the helper did not write)")
+        if original == 0 and target == -1:
+            print("  Result: SKIPPED safely; candidate was already 0.")
+            print("  The helper did not enable the network or write the key.")
+            return 0
+        if original not in (0, 1) or target == -1:
+            print("  Result: ABORTED; the candidate value was not a simple 0/1.")
+            return 3
+
         print(f"  Temporary target: {target}")
         print(f"  Write result: syscall={set_sys}, RegMgr={set_api}")
         print(
@@ -299,16 +311,15 @@ def main() -> int:
         )
 
         if final_read_sys == 0 and final_read_api == 0 and final_value == original:
-            print("\nRESTORE VERIFIED: the original registry value is back.")
+            print("\\nRESTORE VERIFIED: the original registry value is back.")
             print(
-                "This verifies the registry round-trip only; the console UI and "
-                "real network behavior still need to be observed to establish "
-                "whether this key is the master Internet setting."
+                "This verifies the registry round-trip only; it does not alone "
+                "prove that the PS4 UI checkbox or the network service changed."
             )
             return 0
 
         print(
-            "\nWARNING: the original registry value was not verified after "
+            "\\nWARNING: the original registry value was not verified after "
             "restoration. Check Settings > Network > Connect to the Internet "
             "directly before relying on the console's connection."
         )
