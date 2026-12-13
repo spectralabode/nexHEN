@@ -316,13 +316,28 @@ def main() -> int:
             f"value={final_value}"
         )
 
-        if final_read_sys == 0 and final_read_api == 0 and final_value == original:
+        restored = (
+            final_read_sys == 0
+            and final_read_api == 0
+            and final_value == original
+        )
+        changed = (
+            readback_sys == 0
+            and readback_api == 0
+            and observed == target
+        )
+
+        if restored:
             print("\nRESTORE VERIFIED: the original registry value is back.")
+            if changed:
+                print("TEMPORARY FLAG CHANGE VERIFIED: the opposite value was read back.")
+            else:
+                print("TEMPORARY FLAG CHANGE NOT VERIFIED: the candidate value did not change.")
             print(
-                "This verifies the registry round-trip only; it does not alone "
-                "prove that the PS4 UI checkbox or the network service changed."
+                "Registry verification alone does not prove that the PS4 UI "
+                "checkbox or live network service changed."
             )
-            return 0
+            return 0 if changed else 4
 
         print(
             "\nWARNING: the original registry value was not verified after "
