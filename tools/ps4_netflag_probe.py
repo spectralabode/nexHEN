@@ -96,7 +96,13 @@ def load_helper(sock: socket.socket, pid: int, elf: bytes) -> int:
     expect_success(sock, "begin helper ELF upload")
     sock.sendall(elf)
     expect_success(sock, "load helper ELF")
-    return struct.unpack("<Q", recv_exact(sock, 8))[0]
+    entry = struct.unpack("<Q", recv_exact(sock, 8))[0]
+    if entry == 0:
+        raise DebuggerError(
+            "The PS4 ELF loader returned a null entry address. The helper "
+            "will not be executed."
+        )
+    return entry
 
 
 def allocate(sock: socket.socket, pid: int, size: int) -> int:
