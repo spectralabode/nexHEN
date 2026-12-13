@@ -13,7 +13,7 @@ CFLAGS := -O2 -Wall -Wextra -Werror -fPIC -fno-stack-protector \
           -fvisibility=hidden -fno-builtin
 # Let the SDK linker emit a PIE/ET_DYN image with a real entry point.
 # These flags also stop the SDK wrapper from appending libc/SCE dependencies.
-LDFLAGS := -nostdlib -nostartfiles -nodefaultlibs -Wl,-e,netflag_probe \
+LDFLAGS := -nostartfiles -nodefaultlibs -Wl,-e,netflag_probe \
            -Wl,--no-undefined -Wl,--build-id=none
 
 .PHONY: all clean
