@@ -43,16 +43,16 @@ struct probe_report {
 
 static int regmgr_call(uint32_t operation, uint32_t key, int32_t *api_result,
                        uint32_t *value) {
-  long result = 0;
+  long result = REGMGR_SYSCALL;
   unsigned char error = 0;
   register long r10 asm("r10") = (long)value;
   register long r8 asm("r8") = sizeof(uint32_t);
 
   /* PS4 syscall 532: sys_regmgr_call(op, id, result, value, len). */
   asm volatile("syscall"
-               : "=a"(result), "=@ccc"(error), "+r"(r10), "+r"(r8)
-               : "a"((long)REGMGR_SYSCALL), "D"((long)operation),
-                 "S"((long)key), "d"((long)api_result)
+               : "+a"(result), "=@ccc"(error), "+r"(r10), "+r"(r8)
+               : "D"((long)operation), "S"((long)key),
+                 "d"((long)api_result)
                : "rcx", "r11", "memory");
 
   return error ? (int)-result : (int)result;
